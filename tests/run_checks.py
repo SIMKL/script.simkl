@@ -647,11 +647,14 @@ class FakeSender:
 
 
 class FakePlayer:
-    def __init__(self, position=0.0, total=0.0, path='A'):
-        self.position, self.total, self.path = position, total, path
+    def __init__(self, position=0.0, total=0.0, path='A', external=False):
+        self.position, self.total, self.path, self.external = position, total, path, external
 
     def isPlayingVideo(self):
         return True
+
+    def isExternalPlayer(self):
+        return self.external
 
     def sample(self):
         return self.position, self.total
@@ -1244,6 +1247,156 @@ def late_ids_checks():
 
 
 late_ids_checks()
+
+
+# --- an external player (playercorefactory.xml) gives no position and no duration: Kodi's play count tells how it ended ---
+def external_player_checks():
+    path, lib_path, stream = r'D:\TV\Show\Show S01E02.mkv', r'D:\Movies\Lib.mkv', 'http://box/a.mkv'
+    row = {'episodeid': 2454, 'tvshowid': 94, 'title': 'Two', 'season': 1, 'episode': 2, 'uniqueid': {'tvdb': '349232'}, 'file': path, 'runtime': 2700}
+    bump = json.dumps({'item': {'type': 'episode', 'id': 2454}, 'playcount': 1})
+    rpc_before, plan_before, jsonrpc_before = dict(RPC), settings.get(settings.ACCOUNT_PLAN), utils.jsonrpc
+    file_counts, asked = {}, []     # the play counts Kodi keeps per file, and the files it was asked about
+
+    def kodi_count(count):
+        RPC['VideoLibrary.GetEpisodeDetails'] = {'episodedetails': dict(row, playcount=count)}
+
+    def jsonrpc(method, params=None):
+        if method != 'Files.GetFileDetails':
+            return jsonrpc_before(method, params)
+        asked.append(params['file'])
+        return {'filedetails': {'playcount': file_counts[params['file']]}} if params['file'] in file_counts else None
+
+    utils.jsonrpc = jsonrpc
+    WINDOW.clear()
+    playerlib._shows.pop(94, None)
+    utils.notify = lambda *a, **k: None
+    RPC['Player.GetActivePlayers'] = [{'playerid': 1, 'type': 'video'}]
+    RPC['Player.GetItem'] = {'item': {'type': 'episode', 'id': 2454, 'file': path}}
+    RPC['VideoLibrary.GetTVShowDetails'] = {'tvshowdetails': {'title': 'Show', 'year': 2020, 'uniqueid': {'tvdb': '81189'}}}
+    stops, guards = [], []
+    q = fresh_queue()
+    sender = FakeSender()
+    player = FakePlayer(path=path, external=True)
+    marks = Marks(auth=types.SimpleNamespace(logged_in=lambda: True), history=q, playing=lambda kind, dbid: scrobbler.is_open(kind, dbid))
+    scrobbler = scr.Scrobbler(api=None, auth=auth_logged, player=player, sender=sender, history=q, marks=marks)
+    scrobbler._deliver = lambda session, path, progress: stops.append((path, progress)) or {'action': 'scrobble'}
+
+    kodi_count(0)
+    scrobbler.on_event(('av_started', 1))
+    session = scrobbler.session
+    session.created -= 600
+    scrobbler.tick(time.time())
+    check('external player: a library episode is followed without a position: nothing is sent while the player runs, and the missing duration does not end it after 20 seconds',
+          session.external and session.library and not session.ignored and not session.started and sender.jobs == [] and scrobbler.is_open('episode', 2454))
+    kodi_count(1)
+    marks.on_update(bump)
+    swallowed = kinds(q) == []
+    scrobbler.on_event(('ended', 1))
+    queued = kinds(q)
+    sender.jobs[-1]()
+    marks.on_update(bump)
+    check('external player: when it closes and Kodi raised the play count, the watch is recorded by one stop at 100%; Kodi\'s own bump is no mark, announced before the end or after it',
+          swallowed and queued == [h.WATCH] and len(sender.jobs) == 1 and len(stops) == 1 and stops[0][0].startswith('/scrobble/stop?')
+          and 'allow_rewatch' not in stops[0][0] and stops[0][1] == 100.0 and kinds(q) == [])
+
+    outcomes = []
+    for playback_id, event in ((2, 'ended'), (3, 'stopped')):
+        scrobbler.on_event(('av_started', playback_id))
+        scrobbler.on_event((event, playback_id))
+        marks.on_update(bump)
+        outcomes.append((scrobbler.session.closed, len(sender.jobs), kinds(q)))
+        q.entries = []
+    check('external player: a playback Kodi did not count (closed inside its playcountminimumtime, or never started) records nothing and leaves no guard, so a mark made right after it is the user\'s',
+          outcomes == [(True, 1, [h.MARK])] * 2)
+
+    ident(account_plan='pro')
+    SETTINGS['allow_rewatch'] = 'true'
+    flags = []
+    for playback_id, ran, runtime in ((4, 300, 2700), (5, 200, 2700), (6, 300, 0)):
+        row['runtime'] = runtime
+        kodi_count(1)
+        scrobbler.on_event(('av_started', playback_id))
+        scrobbler.session.created -= ran
+        kodi_count(2)
+        scrobbler.on_event(('ended', playback_id))
+        flags.append(q.entries[-1]['rewatch'])
+        sender.jobs[-1]()
+    check('external player: the time the player ran stands in for the time watched: a tenth of the runtime allows a rewatch, less does not, and without a runtime there is none',
+          flags == [True, False, False] and ['allow_rewatch=yes' in sent for sent, _ in stops[1:]] == flags and kinds(q) == [])
+    SETTINGS.pop('allow_rewatch')
+    ident(account_plan=plan_before)
+    row['runtime'] = 2700
+
+    scrobbler.marks = types.SimpleNamespace(guard=lambda kind, dbid, seconds=0: guards.append((kind, dbid)))
+    jobs = len(sender.jobs)
+    RPC['Player.GetItem'] = {'item': {'type': 'movie', 'title': 'The Matrix', 'year': 1999, 'uniqueid': {'tmdb': '603'}, 'file': stream}}
+    player.path = stream
+    del asked[:]
+    scrobbler.on_event(('av_started', 7))
+    streamed = scrobbler.session
+    scrobbler.on_event(('ended', 7))
+    stream_asked = list(asked)
+    RPC['Player.GetItem'] = {'item': {'type': 'movie', 'id': 7, 'file': lib_path}}
+    RPC['VideoLibrary.GetMovieDetails'] = {'moviedetails': {'movieid': 7, 'title': 'Lib', 'year': 2001, 'uniqueid': {}, 'file': lib_path, 'runtime': 5400, 'playcount': 0}}
+    player.path = lib_path
+    scrobbler.on_event(('av_started', 8))
+    unnamed = scrobbler.session
+    RPC['VideoLibrary.GetMovieDetails']['moviedetails']['playcount'] = 1
+    scrobbler.on_event(('ended', 8))
+    check('external player: an add-on stream with ids and a library item without ids are left alone (only a library item\'s play count tells how it ended, and the report needs its ids); Kodi\'s bump of the library one is still guarded',
+          streamed.ignored and streamed.item['ids'] == {'tmdb': '603'} and unnamed.ignored and unnamed.item['dbid'] == 7 and len(sender.jobs) == jobs and kinds(q) == [] and guards == [('movie', 7)])
+
+    del guards[:]
+    RPC['Player.GetItem'] = {'item': {'type': 'movie', 'id': 7, 'file': lib_path, 'customproperties': {'script.simkl.exclude': 'true'}}}
+    scrobbler.on_event(('av_started', 9))
+    alone = scrobbler.session
+    scrobbler.on_event(('ended', 9))
+    uncounted = list(guards)
+    scrobbler.on_event(('av_started', 10))
+    RPC['VideoLibrary.GetMovieDetails']['moviedetails']['playcount'] = 2
+    scrobbler.on_event(('ended', 10))
+    check('external player: a library playback left alone at its start (here by script.simkl.exclude) is told the same way, with a guard for Kodi\'s bump only when Kodi counted it',
+          alone.ignored and alone.item.get('playcount') == 1 and uncounted == [] and guards == [('movie', 7)] and len(sender.jobs) == jobs)
+
+    # of a movie with several versions (Kodi 21) the library item carries the default version's play count: what Kodi
+    # counted for another version only the played file's own count tells
+    cut = r'D:\Movies\Lib (Extended).mkv'
+    RPC['Player.GetItem'] = {'item': {'type': 'movie', 'id': 7, 'file': cut}}
+    RPC['VideoLibrary.GetMovieDetails'] = {'moviedetails': {'movieid': 7, 'title': 'Lib', 'year': 2001, 'uniqueid': {'imdb': 'tt7'}, 'file': lib_path, 'runtime': 5400, 'playcount': 8}}
+    player.path = cut
+    outcomes = []
+    for playback_id, plays in ((11, 5), (12, 4)):
+        del guards[:], asked[:]
+        file_counts[cut] = 4
+        scrobbler.on_event(('av_started', playback_id))
+        file_counts[cut] = plays
+        scrobbler.on_event(('ended', playback_id))
+        outcomes.append((len(sender.jobs) - jobs, list(guards), list(asked)))
+    sender.jobs[-1]()
+    check('external player: another version of a movie is recorded when Kodi raised the play count of the played file (4 to 5), which the library item, showing its default version\'s count, does not tell; with that count unchanged nothing is recorded; a stream is not asked about',
+          outcomes == [(1, [('movie', 7)], [cut, cut]), (1, [], [cut, cut])] and stops[-1][1] == 100.0 and kinds(q) == [] and stream_asked == [])
+
+    RPC['Player.GetItem'] = {'item': {'type': 'episode', 'id': 2454, 'file': path}}
+    player.external, player.path, player.position, player.total = False, path, 10.0, 2700.0
+    del asked[:]
+    jobs = len(sender.jobs)
+    scrobbler.on_event(('av_started', 13))
+    session = scrobbler.session
+    session.created -= 5
+    scrobbler.tick(time.time() + 1)
+    check('external player: the same episode in Kodi\'s own player is tracked as before, with a start, and no file is asked about',
+          not session.external and session.started and len(sender.jobs) == jobs + 1 and asked == [])
+    scrobbler.on_event(('stopped', 13))
+
+    utils.jsonrpc = jsonrpc_before
+    utils.notify = real_notify
+    playerlib._shows.pop(94, None)
+    WINDOW.clear()
+    RPC.clear()
+    RPC.update(rpc_before)
+
+
+external_player_checks()
 
 # --- the Simkl log filter of the Advanced page (default.py) ---
 import importlib  # noqa: E402

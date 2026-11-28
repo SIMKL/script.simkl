@@ -263,6 +263,15 @@ def library_item(kind, dbid):
     return episode_item(details, show_details(details.get('tvshowid')))
 
 
+def file_playcount(path):
+    """The play count Kodi keeps for a video file, None when it does not tell (a stream, a path outside the sources).
+    A library item shows its file's count, but of a movie with several versions (Kodi 21) only the default version's."""
+    if not is_local(path):
+        return None
+    details = (utils.jsonrpc('Files.GetFileDetails', {'file': path, 'media': 'video', 'properties': ['playcount']}) or {}).get('filedetails') or {}
+    return details.get('playcount')
+
+
 def show_details(tvshowid):
     now = time.time()
     cached = _shows.get(tvshowid)

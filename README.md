@@ -37,6 +37,8 @@ Start, pause, resume, seek and stop are sent to Simkl as they happen, so the ite
 
 The add-on only reports what it can identify: items of the Kodi library, add-on items that carry ids (see [For add-on developers](#for-add-on-developers)), and local files or files on a network share, which Simkl's file search names by their path. Items without ids (YouTube and the like) are not guessed by title. Trailers and clips are skipped, and so are add-on streams and unnamed files shorter than the minimum length; library items are always tracked.
 
+With an external player (`playercorefactory.xml`: MPC, VLC and the like) Kodi learns neither the position nor the duration, so nothing shows as "watching now". A library item is marked as watched when the player closes, if Kodi itself counts the playback as watched: the player ran for at least the `playcountminimumtime` of its `playercorefactory.xml` entry, 10 seconds unless set. Anything else played that way is not tracked.
+
 ### Watched marks from the Kodi library
 
 Marking a movie, an episode, a season or a show as watched in Kodi marks it on Simkl too, in one request. The episodes of a multi-episode file (S01E01E02) are watched, marked and unmarked together, as Kodi shows them.

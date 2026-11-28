@@ -2,7 +2,8 @@
 # -*- coding: UTF-8 -*-
 """One playback session at a time: start, pause, resume, seek and stop go to /scrobble as they happen; a finished
 playback is written ahead to the history queue before its stop goes out. A playback Kodi dies in is simply lost, like
-in every other client: the user saw the crash."""
+in every other client: the user saw the crash. An external player's playback cannot be followed: only its end is
+reported, when Kodi counted it as watched."""
 
 import os
 import time
@@ -45,6 +46,11 @@ class Session:
         self.resolve_first = False
         # an identified library item: the minimum length never applies to it (short anime, web episodes)
         self.library = False
+        # an external player (playercorefactory.xml) plays it: Kodi then knows neither a position nor a duration and
+        # announces no pause or seek, so nothing is sent while it runs; _external_end() judges it when it closes
+        self.external = False
+        # the play count of the file the external player was given, as the playback began (None: Kodi does not tell)
+        self.file_playcount = None
         # the other episodes of a multi-episode file, watched with this one
         self.siblings = []
         self.ignored = False
@@ -147,7 +153,11 @@ class Scrobbler:
             session.ignored = True
             return
         self.auth.nudge()
+        session.external = self.player.isExternalPlayer()
         path = self.player.playing_file()
+        if session.external:
+            session.path = path
+            session.file_playcount = playerlib.file_playcount(path)
         status, payload = playerlib.identify(self.player)
         if (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS) and path
                 and settings.get_bool(settings.RETRY_LATE_IDS)):
@@ -162,8 +172,9 @@ class Scrobbler:
             session.ignored = True
             kind, dbid = playerlib.library_identity()
             if dbid:
-                # Kodi's own play-count bump at the end of this playback is not a mark of the user's either
-                session.item = {'kind': kind, 'dbid': dbid}
+                # Kodi's own play-count bump at the end of this playback is not a mark of the user's either; whether
+                # an external player's playback brought one, only the play count it began with tells
+                session.item = (playerlib.library_item(kind, dbid) if session.external else None) or {'kind': kind, 'dbid': dbid}
             return
         session.item = payload
         session.resolve_first = status == 'file'
@@ -174,6 +185,15 @@ class Scrobbler:
             return
         if session.library:
             session.siblings = playerlib.file_siblings(payload)
+        if session.external:
+            # nothing can be sent while it runs; how it ended only the play count of a library item tells
+            # (_external_end), and the report needs that item's ids
+            if session.library:
+                utils.log('an external player plays it: nothing is sent until it closes')
+            else:
+                utils.log('not tracked: an external player plays it and it is not a library item with ids')
+                session.ignored = True
+            return
         session.path = session.path or self.player.playing_file()
         session.paused = playerlib.is_paused()
         sample = self._sample(session)
@@ -250,6 +270,9 @@ class Scrobbler:
                 # if Kodi moved on meanwhile, the next item's av_started replaces this session
                 if self.player.playing_file() == session.path and not (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS)):
                     self._track(session, status, payload)
+            return
+        if session.external:
+            # no position to sample and no start to send
             return
         # a playback left alone is still sampled when it is a library item: whether Kodi will count it watched at its
         # stop, and so whether its own play-count bump is to be expected, only the position tells
@@ -333,9 +356,34 @@ class Scrobbler:
             return session.item
         return None
 
+    def _external_end(self, session):
+        """The progress an external player's playback ends at: 100 when Kodi counted it as watched, else 0. Kodi raises
+        the library item's play count before it announces the end, once the player ran for the playcountminimumtime of
+        its playercorefactory.xml entry (10 seconds unless set); that is all Kodi knows of such a playback, and it is
+        reported like any other that reached its end. The time the player ran stands in for the time watched, which a
+        rewatch is judged by, and the item's runtime for the duration."""
+        item = session.item
+        if item is None or not item.get('dbid') or item.get('playcount') is None:
+            return 0.0
+        now = playerlib.library_item(item['kind'], item['dbid'])
+        counted = now is not None and now['playcount'] > item['playcount']
+        if not counted and session.file_playcount is not None:
+            # another version of a movie played (Kodi 21): the library item carries its default version's count
+            counted = (playerlib.file_playcount(session.path) or 0) > session.file_playcount
+        if not session.ignored:
+            utils.log('the external player closed: Kodi %s the playback as watched' % ('counted' if counted else 'did not count'))
+        if not counted:
+            return 0.0
+        session.started = True
+        session.total = float(item.get('runtime') or 0)
+        session.played = time.time() - session.created
+        return 100.0
+
     def _stop(self, session, progress):
         session.closed = True
         session.seek_due = None
+        if session.external:
+            progress = self._external_end(session)
         if session.item is not None and session.item.get('dbid') and 0 < self.watched_percent <= 100 and progress >= self.watched_percent:
             # Kodi's own playcount bump follows a playback it counts as watched: not a mark of the user's. A stop
             # before that share (or any stop when Kodi is set never to count one: 0, or over 100) sets no guard,
@@ -347,7 +395,8 @@ class Scrobbler:
         session.stopped_at = time.time()
         event_id = None
         if progress >= settings.threshold():
-            session.rewatch = self._rewatch() and session.played >= REWATCH_SHARE * session.total
+            # no runtime (an external player's item may have none): no share to tell a rewatch by
+            session.rewatch = self._rewatch() and session.total > 0 and session.played >= REWATCH_SHARE * session.total
             # written ahead even for a file the search has not named yet (Simkl was unreachable): the flush names it
             event_id = self.history.watch_event(self._recorded(session) or session.item, session.stopped_at, session.rewatch, account=session.account)
             for sibling in session.siblings:

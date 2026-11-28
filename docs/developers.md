@@ -217,4 +217,5 @@ Common reasons for `not tracked`:
 | `excluded by the add-on playing it` | `script.simkl.exclude` is set on the item |
 | `the add-on playing it scrobbles to Simkl itself` | `script.simkl.paused` is set |
 | `trailer` | Kodi's "Play trailer" item, or the library movie's trailer URL |
+| `an external player plays it and it is not a library item with ids` | An external player (`playercorefactory.xml`) gives Kodi no position, so only library items are recorded, when the player closes |
 | a path reason | The user excluded add-on playbacks, HTTP streams, Live TV or that folder in the settings |
