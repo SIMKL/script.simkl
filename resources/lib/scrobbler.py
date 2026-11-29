@@ -118,6 +118,10 @@ class Scrobbler:
         elif kind == 'resumed':
             session.paused = False
             if session.started:
+                sample = self._sample(session)
+                if sample:
+                    session.position, session.total = sample
+                    session.sampled_at = time.time()
                 self._submit(session, 'start')
         elif kind == 'seek':
             offset = event[2] if len(event) > 2 else None
