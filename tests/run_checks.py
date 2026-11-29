@@ -3306,6 +3306,23 @@ scrobbler.tick(time.time() + 5)
 check('seek: skips send nothing until they add up to 30 s, a chapter jump counts as far, a start settles the sum',
       short == 0 and far == 1 and len(sender.jobs) == 2 and session.seeked == 0)
 
+# --- a resume reads the position again: the last sample is up to a second old, and a seek made while paused is not in it ---
+sent = []
+scrobbler._deliver = lambda session, path, progress: sent.append((path.split('?')[0], round(progress, 2))) or {'action': 'start'}
+scrobbler.on_event(('paused', 1))
+scrobbler.player.position = 1800.0
+scrobbler.on_event(('seek', 1, 1700000))
+scrobbler.on_event(('resumed', 1))
+jumped = (session.position, session.seek_due)
+scrobbler.player.total = 0.0
+scrobbler.on_event(('paused', 1))
+scrobbler.on_event(('resumed', 1))
+for job in sender.jobs[-4:]:
+    job()
+check('resume after a pause: the start carries the position the player has then (a seek made while paused and resumed within the second is in it); with no usable sample the last known position stands',
+      jumped == (1800.0, None) and sent == [('/scrobble/pause', 2.78), ('/scrobble/start', 50.0), ('/scrobble/pause', 50.0), ('/scrobble/start', 50.0)])
+WINDOW.clear()
+
 # --- one toast per flush for what Simkl recorded, decided per entry, none over a playing video ---
 toasts = []
 utils.notify = lambda message, *a, **k: toasts.append(message)

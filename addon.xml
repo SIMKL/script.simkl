@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addon id="script.simkl"
        name="Simkl TV Tracker"
-       version="4.1.0"
+       version="4.1.1"
        provider-name="Simkl">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
@@ -32,6 +32,8 @@
     </assets>
     <language>en</language>
     <news>
+v4.1.1 (30-11-26)
+- fixed: after a pause, a seek and a quick resume Simkl kept showing the old position as "watching now"
 v4.1.0 (28-11-26)
 - new option "Retry for late ids" (off by default): a stream that starts without ids is looked at again for up to 30 seconds, for add-ons that set the ids after the playback has started
 - fixed: playbacks in an external player (MPC, VLC) were not recorded since 4.0.0; a library item is marked as watched when the player closes
