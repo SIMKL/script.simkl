@@ -59,6 +59,7 @@ class Session:
         self.resolved_item = None
         self.started = False
         self.paused = False
+        self.pause_mismatch = 0
         self.speed = 1
         self.position = 0.0
         self.total = 0.0
@@ -288,6 +289,19 @@ class Scrobbler:
                 session.played += self._watched_since(session, sample[0], now)
                 session.position, session.total = sample
                 session.sampled_at = now
+                # a pause/resume Kodi did not announce (a silent playback restart resumes playback): the real state
+                # corrects the session after two samples in a row. Only with a sample of this session: a stop or a
+                # switch to the next item, whose own events are still on their way, is not this
+                if not session.ignored:
+                    paused = playerlib.is_paused()
+                    if paused != session.paused:
+                        session.pause_mismatch += 1
+                        if session.pause_mismatch >= 2:
+                            session.pause_mismatch = 0
+                            utils.log('pause state out of step with the player, corrected (paused=%s)' % paused)
+                            self.on_event(('paused' if paused else 'resumed', session.playback_id))
+                    else:
+                        session.pause_mismatch = 0
         if session.ignored:
             return
         if not session.started:
