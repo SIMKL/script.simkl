@@ -164,8 +164,10 @@ class Scrobbler:
             session.path = path
             session.file_playcount = playerlib.file_playcount(path)
         status, payload = playerlib.identify(self.player)
-        if (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS) and path
+        if (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS) and (path or not session.external)
                 and settings.get_bool(settings.RETRY_LATE_IDS)):
+            # Kodi can still give no file name this early after its start: tick() takes it over
+            # An external player needs it at once: the play count of its file is read as the playback begins
             session.path = path
             session.sampled_at = time.time()
             return  # tick() looks again
@@ -271,9 +273,15 @@ class Scrobbler:
                 self._track(session, 'skip', 'no ids in %d seconds' % LATE_IDS_WINDOW)
             elif now - session.sampled_at >= SAMPLE_EVERY:
                 session.sampled_at = now
+                if not session.path and self.player.playback_id == session.playback_id:
+                    # not once another playback has begun: its file is not this session's
+                    session.path = self.player.playing_file()
                 status, payload = playerlib.identify(self.player, window=False)
-                # if Kodi moved on meanwhile, the next item's av_started replaces this session
-                if self.player.playing_file() == session.path and not (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS)):
+                # if Kodi moved on meanwhile, the next item's av_started replaces this session;
+                # identified without the file the session is told by
+                if (session.path and self.player.playing_file() == session.path
+                        and self.player.playback_id == session.playback_id
+                        and not (status == 'skip' and payload.startswith(playerlib.NO_IDS_REASONS))):
                     self._track(session, status, payload)
             return
         if session.external:

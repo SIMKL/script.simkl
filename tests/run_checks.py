@@ -1137,7 +1137,11 @@ def late_ids_checks():
     RPC['Player.GetActivePlayers'] = [{'playerid': 1, 'type': 'video'}]
     RPC['Player.GetItem'] = untagged
     sender = FakeSender()
-    player = FakePlayer(120.0, 6000.0, stream)
+
+    class Player(FakePlayer):
+        began = None        # the playback Kodi has begun that the service has not handled yet
+        playback_id = property(lambda self: scrobbler.session.playback_id if self.began is None else self.began)
+    player = Player(120.0, 6000.0, stream)
     scrobbler = scr.Scrobbler(api=None, auth=auth_logged, player=player, sender=sender, history=fresh_queue(), marks=FakeMarks())
 
     scrobbler.on_event(('av_started', 1))
@@ -1236,8 +1240,25 @@ def late_ids_checks():
     RPC['Player.GetItem'] = untagged
     player.path = ''
     scrobbler.on_event(('av_started', 11))
-    check('late ids: without a playing file to tell the playback by there is no wait', scrobbler.session.ignored)
+    check('late ids: without a playing file to tell the playback by, the session waits for it', not scrobbler.session.ignored)
+    session = scrobbler.session
+    player.path = stream
+    scrobbler.tick(session.sampled_at + 1.5)
+    RPC['Player.GetItem'] = matrix
+    scrobbler.tick(session.sampled_at + 1.5)
+    check('late ids: a path and ids supplied after the start let the retry identify the item', (session.item or {}).get('ids') == {'tmdb': '603'} and session.path == stream)
     scrobbler.on_event(('stopped', 11))
+
+    RPC['Player.GetItem'] = untagged
+    player.path = ''
+    scrobbler.on_event(('av_started', 12))
+    session = scrobbler.session
+    player.began, player.path = 13, following
+    RPC['Player.GetItem'] = {'item': {'type': 'movie', 'title': 'B', 'uniqueid': {'tmdb': '550'}, 'file': following}}
+    scrobbler.tick(session.sampled_at + 1.5)
+    check('late ids: a playback that has begun is not taken for the stream that waits', session.item is None and not session.ignored and session.path == '')
+    player.began = None
+    scrobbler.on_event(('stopped', 12))
 
     playerlib.identify = real_identify
     SETTINGS.pop('retry_late_ids')
