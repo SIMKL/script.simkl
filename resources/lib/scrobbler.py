@@ -129,6 +129,11 @@ class Scrobbler:
             session.seeked += SEEK_FAR if offset is None else abs(int(offset or 0))
             if session.seeked >= SEEK_FAR:
                 session.seek_due = time.time() + SEEK_QUIET
+                sample = self._sample(session)
+                if sample:
+                    session.position, session.total = sample
+                    if session.item is not None:
+                        session.sampled_at = time.time()
         elif kind == 'speed':
             speed = event[2]
             if speed == 1 and session.speed != 1:
