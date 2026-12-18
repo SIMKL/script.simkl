@@ -173,6 +173,13 @@ class Scrobbler:
 
     def _track(self, session, status, payload):
         if status == 'skip':
+            path = session.path or self.player.playing_file()
+            if (payload.startswith(playerlib.NO_IDS_REASONS) and path and settings.get_bool(settings.RETRY_LATE_IDS)
+                    and time.time() - session.created < LATE_IDS_WINDOW):
+                # whoever gave up on a stream without ids, it is too early: tick() keeps looking until the window ends
+                session.path = path
+                session.sampled_at = time.time()
+                return
             utils.log('not tracked: %s' % payload)
             session.ignored = True
             kind, dbid = playerlib.library_identity()
